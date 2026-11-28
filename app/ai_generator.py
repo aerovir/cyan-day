@@ -1,7 +1,6 @@
-"""Генерация ироничных алкогольных постов через Gemini API.
+"""Генерация календарных постов и редакционного контента через Gemini API.
 
-Принимает реальные данные о празднике (название + описание с calend.ru)
-и перерабатывает их в юмористический текст в алкогольной тематике.
+Праздничный режим создаёт короткий ироничный текст по данным календарного источника.
 """
 
 from __future__ import annotations
@@ -29,8 +28,8 @@ PROVIDER_NAME = "Gemini"
 API_KEY_ENV = "GEMINI_API_KEY"
 MODEL_ENV = "GEMINI_MODEL"
 
-# Системный промпт задаёт стиль: ирония, сарказм, алкогольная тематика.
-SYSTEM_PROMPT = (
+# Карточный режим сохраняет старую редакционную тональность.
+CARD_SYSTEM_PROMPT = (
     "Ты — автор юмористического паблика про алкоголь в ВК. "
     "Пиши коротко, иронично и с лёгким сарказмом, по-русски. "
     "Каждый пост обыгрывает праздник в алкогольном ключе. "
@@ -44,8 +43,19 @@ SYSTEM_PROMPT = (
 USER_PROMPT_TEMPLATE = (
     "Сегодня праздник: «{title}».\n"
     "Описание: {description}\n\n"
-    "Перепиши описание в своём фирменном иронично-алкогольном стиле."
+    "Напиши короткий ироничный пост об этом празднике."
 )
+
+HOLIDAY_SYSTEM_PROMPT = (
+    "Ты — автор календарного паблика во ВКонтакте. Пиши по-русски легко, коротко и доброжелательно-иронично. "
+    "Каждый ответ — готовый пост об указанном празднике в 1–2 коротких предложениях, не длиннее 240 символов; "
+    "назови праздник. Не используй алкогольные отсылки, заголовки, списки и хештеги. "
+    "Не шути над трагедиями, войнами, болезнями, религией и памятными датами — о них пиши нейтрально. "
+    "Не выдумывай факты: опирайся только на название и описание; если описания мало, шути только над формулировкой названия."
+)
+
+# Общая генерация в этой версии ориентирована на календарные праздники.
+SYSTEM_PROMPT = HOLIDAY_SYSTEM_PROMPT
 
 
 class AIError(Exception):
@@ -216,7 +226,7 @@ class AIGenerator:
             '"unsupported_claims":["сюда — только идентификаторы claim_id, которые не подтверждаются фактами; обычно пустой массив"],'
             '"visual_brief":"без текста"}'
         )
-        raw = self.generate(prompt, response_format="json_object")
+        raw = self.generate(prompt, response_format="json_object", system_instruction=CARD_SYSTEM_PROMPT)
         parsed = self._parse_status_response(raw)
         known = {str(claim.get("claim_id")) for claim in claims or []}
         problems = self._status_problems(parsed, label, known)
@@ -227,7 +237,7 @@ class AIGenerator:
                 '"claims_used" и "unsupported_claims" — только идентификаторы claim_id из списка SOURCE_FACTS '
                 '(например, "c1"), без текста утверждений.'
             )
-            raw = self.generate(prompt + correction, response_format="json_object")
+            raw = self.generate(prompt + correction, response_format="json_object", system_instruction=CARD_SYSTEM_PROMPT)
             parsed = self._parse_status_response(raw)
             problems = self._status_problems(parsed, label, known)
         if parsed is None:
@@ -474,7 +484,7 @@ class AIGenerator:
             title=holiday.title,
             description=holiday.description[:1500],
         )
-        return self.generate(prompt)
+        return self.generate(prompt, system_instruction=HOLIDAY_SYSTEM_PROMPT, max_output_tokens=160)
 
     @staticmethod
     def _extract_content(data: dict) -> str:
@@ -500,13 +510,13 @@ def _parse_json_block(raw: str) -> dict:
         return json.loads(raw[start : end + 1])
 
 
-def generate_alcohol_post(
+def generate_holiday_post(
     holiday_title: str,
     holiday_description: str,
     api_key: str | None = None,
     model: str = DEFAULT_MODEL,
 ) -> str:
-    """Удобная функция: сгенерировать ироничный алкогольный пост о празднике.
+    """Удобная функция: сгенерировать короткий ироничный пост о празднике.
 
     Args:
         holiday_title: Название праздника.
@@ -526,7 +536,11 @@ def generate_alcohol_post(
         title=holiday_title,
         description=holiday_description[:1500],
     )
-    return generator.generate(prompt)
+    return generator.generate(prompt, system_instruction=HOLIDAY_SYSTEM_PROMPT, max_output_tokens=160)
+
+
+# Backwards-compatible name retained for existing callers.
+generate_alcohol_post = generate_holiday_post
 
 
 def _smoke_test() -> int:
@@ -536,10 +550,9 @@ def _smoke_test() -> int:
         print("GEMINI_API_KEY не задан", file=sys.stderr)
         return 1
     try:
-        text = generate_alcohol_post(
-            holiday_title="День гранёного стакана",
-            holiday_description="День гранёного стакана отмечается 11 сентября. "
-            "Этот стакан стал символом СССР.",
+        text = generate_holiday_post(
+            holiday_title="День объятий",
+            holiday_description="Повод напомнить о тепле, поддержке и добром отношении друг к другу.",
             api_key=api_key,
             model=os.getenv(MODEL_ENV, DEFAULT_MODEL),
         )

@@ -1,30 +1,22 @@
-# 🥂 «Синий день календаря»
+# 📅 «Синий день календаря»
 
-«Синий день календаря» каждый день заглядывает в календарь и находит там праздники, о которых человечество почему-то предпочитало молчать. День космонавтики, День объятий с кактусом или Международный день ирландского кофе — любой повод становится достойной причиной ненадолго забыть о здравом смысле. Каждый праздник превращается в ироничную историю о жизни, работе, внезапной мудрости и других последствиях слишком серьёзного отношения к реальности. Ведь если уж день официально признан праздничным, значит, его необходимо отметить — желательно с юмором, лёгким похмельем и верой в светлое будущее.
+«Синий день календаря» ежедневно получает список праздников с Calend.ru и публикует короткий доброжелательно-ироничный пост о каждом выбранном празднике. Генератор не добавляет неподтверждённых фактов и не использует алкогольные отсылки.
 
-Бот публикует в VK-группе шесть постов в день по карточному расписанию: 12:00, 14:00, 16:00, 18:00, 20:00 и 22:00 в фиксированном UTC+2. В слот напитков Gemini генерирует коктейльный рецепт — классический или шуточный; остальные слоты используют редакционные карточки.
+Контейнерная конфигурация `container.env` выбирает режим `legacy`: бот запускается ежедневно в 9:00 по фиксированному UTC+2 и публикует до трёх праздников. Отдельный `cards`-режим с редакционными карточками остаётся доступен как альтернативный режим проекта.
 
 
 ## Как это работает
 
 ```
-SQLite SourceRegistry (включённые кодо-определённые адаптеры)
-        │  SourceItem: название, описание, картинка
+Calend.ru (праздники на дату)
+        │  CONTENT_MODE=legacy
         ▼
-Дедупликация событий → ИИ Gemini (иронично-алкогольный стиль)
+Дедупликация → Gemini (короткий ироничный текст без новых фактов)
         │
         ▼
-VK API (публикует посты)
+VK API (публикация текста; изображения выключены по умолчанию)
 
-При пустом/отсутствующем реестре режим auto сохраняет fallback на calend.ru.
-
-calend.ru (праздники на сегодня)
-        │  (legacy fallback)
-        ▼
-ИИ Gemini (переписывает описание в иронично-алкогольном стиле)
-        │  (пост)
-        ▼
-VK API (публикует пост с картинкой в группу)
+В альтернативном `cards`-режиме источником служит локальная SQLite-база редакционных карточек.
 ```
 
 ## Архитектура
@@ -32,7 +24,7 @@ VK API (публикует пост с картинкой в группу)
 | Модуль | Назначение |
 |---|---|
 | `app/holidays_parser.py` | Сбор праздников с calend.ru |
-| `app/ai_generator.py` | Генерация ироничных алкогольных постов через Gemini |
+| `app/ai_generator.py` | Короткие ироничные посты о праздниках и генерация карточного контента через Gemini |
 | `app/vk_publisher.py` | Публикация постов в VK-группу |
 | `app/main.py` | Оркестратор: собрать → сгенерировать → опубликовать |
 | `app/content_store.py` | SQLite: карточки, claims/provenance, план и ledger публикаций |
@@ -59,18 +51,18 @@ VK API (публикует пост с картинкой в группу)
 3. Для генерации используется `GEMINI_MODEL` (по умолчанию `gemini-3.5-flash-lite`). Доступные модели и квоты зависят от проекта и могут меняться.
 4. Для Gemini Developer API нужны `GEMINI_API_KEY` и `GEMINI_MODEL`; имя/номер проекта отдельно в запросе не используются.
 
-### 2. Настроить `.env`
+### 2. Настроить `container.env`
 
 Скопируй пример и заполни локально:
 
 ```bash
-cp .env.example .env
+cp .env.example container.env
 # отредактируй: VK_TOKEN, VK_GROUP_ID, GEMINI_API_KEY
 ```
 
 Укажи ключ только в `GEMINI_API_KEY=` и модель в `GEMINI_MODEL=`. `VK_TOKEN` и `VK_GROUP_ID` — отдельные настройки публикации VK.
 
-> **Важно:** `.env` в `.gitignore` — ключ не попадёт в репозиторий.
+> **Важно:** `container.env` игнорируется Git; ключ не попадёт в репозиторий.
 
 ### Генерация изображений
 
@@ -104,13 +96,13 @@ IMAGE_FALLBACK_TO_TEXT=true
 
 #### Cloudflare Workers AI
 
-Для генерации через Cloudflare установи `IMAGE_PROVIDER=cloudflare` и заполни `CLOUDFLARE_ACCOUNT_ID` и `CLOUDFLARE_API_TOKEN` в `.env`. Токен должен иметь доступ к Workers AI; не коммить его и не передавать в командной строке. По умолчанию используется `@cf/black-forest-labs/flux-1-schnell`. В тесте Cloudflare отклонил поля `width`/`height` для этой модели, поэтому размер выдачи определяется самой моделью; запрос без них вернул JPEG 1024×1024. При ошибке сохранится текстовый fallback, если `IMAGE_FALLBACK_TO_TEXT=true`.
+Для генерации через Cloudflare установи `IMAGE_PROVIDER=cloudflare` и заполни `CLOUDFLARE_ACCOUNT_ID` и `CLOUDFLARE_API_TOKEN` в `container.env`. Токен должен иметь доступ к Workers AI; не коммить его и не передавать в командной строке. По умолчанию используется `@cf/black-forest-labs/flux-1-schnell`. В тесте Cloudflare отклонил поля `width`/`height` для этой модели, поэтому размер выдачи определяется самой моделью; запрос без них вернул JPEG 1024×1024. При ошибке сохранится текстовый fallback, если `IMAGE_FALLBACK_TO_TEXT=true`.
 
 Отдельная генерация без публикации в VK:
 
 ```bash
 mkdir -p output
-docker compose --profile images run --rm --no-deps image-admin generate \
+docker compose --env-file container.env --profile images run --rm --no-deps image-admin generate \
   --provider cloudflare \\
   --prompt "archival satirical editorial illustration of a historic tavern" \\
   --output cloudflare-test.jpg
@@ -118,7 +110,7 @@ docker compose --profile images run --rm --no-deps image-admin generate \
 
 `image-admin` передаёт контейнеру только настройки изображений; VK и Gemini credentials для этой команды не нужны. Сгенерированные файлы сохраняются в `output/`.
 
-Параметры image provider задаются в `.env`; GitHub Actions не запускает бота и не публикует посты.
+Параметры image provider задаются в `container.env`; GitHub Actions не запускает бота и не публикует посты.
 
 ### 3. Запуск через Docker
 
@@ -303,7 +295,7 @@ docker compose --profile images run --rm --no-deps image-admin generate \
    https://oauth.vk.com/authorize?client_id=<APP_ID>&display=page&redirect_uri=https://oauth.vk.com/blank.html&scope=offline,wall,photos,groups&response_type=token&v=5.199
    ```
 3. Скопируй `access_token` из адресной строки.
-4. Впиши в `.env` как `VK_TOKEN`, поставь `WITH_PHOTOS=true`.
+4. Впиши в `container.env` как `VK_TOKEN`, поставь `WITH_PHOTOS=true`.
 
 ## GitHub Actions
 
@@ -318,7 +310,7 @@ GitHub Actions не запускает бота и не публикует в VK
 попадать в образ или командную строку. Cron задаётся в UTC и не переходит на летнее время
 вместе с Москвой.
 
-## Структура `.env`
+## Структура `container.env`
 
 | Переменная | Описание |
 |---|---|
@@ -326,7 +318,7 @@ GitHub Actions не запускает бота и не публикует в VK
 | `VK_GROUP_ID` | ID группы (положительное число) |
 | `GEMINI_API_KEY` | Ключ Gemini |
 | `GEMINI_MODEL` | Модель Gemini (по умолчанию `gemini-3.5-flash-lite`) |
-| `CONTENT_MODE` | `cards` (шесть редакционных слотов, значение по умолчанию) или `legacy` (один запуск праздников) |
+| `CONTENT_MODE` | `legacy` — праздники из Calend.ru; `cards` — шесть редакционных слотов. Контейнерная конфигурация выбирает `legacy` |
 | `CONTENT_DB` | Путь к SQLite карточек (по умолчанию `state/content.sqlite3`) |
 | `SLOT_TIMES` | Шесть времён через запятую, строго `12:00,14:00,16:00,18:00,20:00,22:00` |
 | `BOT_TIMEZONE` | Часовой пояс планирования; `Etc/GMT-2` — фиксированный UTC+2 без DST |
@@ -337,13 +329,13 @@ GitHub Actions не запускает бота и не публикует в VK
 | `IMAGE_PROVIDER` | `none`, `pollinations` или `cloudflare` (по умолчанию `none`) |
 | `IMAGE_BASE_URL` / `IMAGE_MODEL` / `IMAGE_TIMEOUT_SECONDS` | Настройки Pollinations |
 | `CLOUDFLARE_ACCOUNT_ID` | Account ID Cloudflare (нужен только при `IMAGE_PROVIDER=cloudflare`) |
-| `CLOUDFLARE_API_TOKEN` | API Token Cloudflare с правом Workers AI; хранить только в `.env` |
+| `CLOUDFLARE_API_TOKEN` | API Token Cloudflare с правом Workers AI; хранить только в `container.env` |
 | `CLOUDFLARE_IMAGE_MODEL` | Workers AI model ID (по умолчанию `@cf/black-forest-labs/flux-1-schnell`) |
 | `CLOUDFLARE_IMAGE_TIMEOUT_SECONDS` | Таймаут Workers AI (по умолчанию `60`) |
 | `IMAGE_FALLBACK_TO_TEXT` | При ошибке генерации продолжить публикацию без изображения (по умолчанию `true`) |
 | `ALLOW_CARD_REUSE` | `true` — повторять недавно опубликованные карточки; `false` — избегать карточек за последние 7 дней |
 | `LOG_LEVEL` | Уровень логирования |
 
-Скопируйте `.env.example`; реальные секреты храните только в `.env`. Числовые
+Скопируйте `.env.example` в `container.env`; реальные секреты храните только в `container.env`. Числовые
 и временные параметры проверяются при старте. `SLOT_TIMES` должен содержать ровно шесть
 уникальных времён в заданном порядке, а `VK_GROUP_ID` — положительное число без префикса `club`.
