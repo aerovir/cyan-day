@@ -97,13 +97,15 @@ def validate_runtime_config(environ: Mapping[str, str] | None = None) -> dict[st
     """Validate boundary configuration before starting a long-lived process."""
     values = os.environ if environ is None else environ
     ai_provider = values.get("AI_PROVIDER", "gemini").strip().lower()
-    if ai_provider not in {"gemini", "yandex"}:
-        raise ValueError("AI_PROVIDER must be either 'gemini' or 'yandex'")
+    if ai_provider not in {"gemini", "yandex", "gigachat"}:
+        raise ValueError("AI_PROVIDER must be 'gemini', 'yandex', or 'gigachat'")
     required = ["VK_TOKEN", "VK_GROUP_ID"]
     if ai_provider == "gemini":
         required.append("GEMINI_API_KEY")
-    else:
+    elif ai_provider == "yandex":
         required.extend(("YANDEX_API_KEY", "YANDEX_FOLDER_ID"))
+    else:
+        required.append("GIGACHAT_AUTH_KEY")
     missing = [name for name in required if not values.get(name, "").strip()]
     if missing:
         raise ValueError("required environment variables are missing: " + ", ".join(missing))
@@ -117,6 +119,15 @@ def validate_runtime_config(environ: Mapping[str, str] | None = None) -> dict[st
             raise ValueError("YANDEX_MODEL must be a Yandex model URI such as gpt://<folder_id>/yandexgpt/latest")
         ai_base_url = values.get("YANDEX_BASE_URL", "https://ai.api.cloud.yandex.net/v1").strip().rstrip("/")
         validate_url(ai_base_url, allowed_hosts=("ai.api.cloud.yandex.net",), resolve=False)
+    elif ai_provider == "gigachat":
+        ai_model = values.get("GIGACHAT_MODEL", "GigaChat-2").strip()
+        if not ai_model:
+            raise ValueError("GIGACHAT_MODEL must not be empty")
+        ai_base_url = values.get("GIGACHAT_BASE_URL", "https://api.giga.chat/v1").strip().rstrip("/")
+        validate_url(ai_base_url, allowed_hosts=("api.giga.chat",), resolve=False)
+        scope = values.get("GIGACHAT_SCOPE", "GIGACHAT_API_PERS").strip()
+        if scope not in {"GIGACHAT_API_PERS", "GIGACHAT_API_B2B", "GIGACHAT_API_CORP"}:
+            raise ValueError("GIGACHAT_SCOPE is invalid")
 
     group_id = values["VK_GROUP_ID"].strip()
     if group_id.lower().startswith("club"):

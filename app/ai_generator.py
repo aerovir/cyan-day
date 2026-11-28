@@ -11,6 +11,7 @@ import logging
 import os
 import sys
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 YANDEX_BASE_URL = "https://ai.api.cloud.yandex.net/v1"
+GIGACHAT_BASE_URL = "https://api.giga.chat/v1"
 PROVIDER_NAME = "Gemini"
 API_KEY_ENV = "GEMINI_API_KEY"
 MODEL_ENV = "GEMINI_MODEL"
@@ -378,8 +380,10 @@ class AIGenerator:
         if backoff_base <= 0 or backoff_max < backoff_base or rate_limit_cooldown <= 0 or rate_limit_cooldown_max < rate_limit_cooldown:
             raise ValueError("retry delays are invalid")
         self.provider = (provider or os.getenv("AI_PROVIDER", "gemini")).strip().lower()
-        if self.provider not in {"gemini", "yandex"}:
-            raise ValueError("AI_PROVIDER must be either 'gemini' or 'yandex'")
+        if self.provider not in {"gemini", "yandex", "gigachat"}:
+            raise ValueError("AI_PROVIDER must be 'gemini', 'yandex', or 'gigachat'")
+        self._gigachat_access_token = None
+        self._gigachat_token_expires_at = 0.0
         if self.provider == "yandex":
             folder_id = os.getenv("YANDEX_FOLDER_ID", "").strip()
             configured_model = os.getenv("YANDEX_MODEL", "").strip()
@@ -398,6 +402,13 @@ class AIGenerator:
             base_url = os.getenv("YANDEX_BASE_URL", YANDEX_BASE_URL).strip().rstrip("/")
             self.api_url = f"{base_url}/chat/completions"
             self.provider_name = "Yandex AI Studio"
+        elif self.provider == "gigachat":
+            self.api_key = os.getenv("GIGACHAT_AUTH_KEY", "").strip()
+            self.model = os.getenv("GIGACHAT_MODEL", "GigaChat-2").strip()
+            base_url = os.getenv("GIGACHAT_BASE_URL", GIGACHAT_BASE_URL).strip().rstrip("/")
+            self.api_url = f"{base_url}/chat/completions"
+            self.gigachat_scope = os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS").strip()
+            self.provider_name = "GigaChat"
         else:
             normalized_model = str(model).strip().removeprefix("models/")
             if not normalized_model or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in normalized_model):
@@ -440,11 +451,14 @@ class AIGenerator:
         if max_output_tokens < 1:
             raise ValueError("max_output_tokens must be positive")
         if not self.api_key:
-            key_name = "YANDEX_API_KEY" if self.provider == "yandex" else "GEMINI_API_KEY"
+            key_name = {"yandex": "YANDEX_API_KEY", "gigachat": "GIGACHAT_AUTH_KEY"}.get(self.provider, "GEMINI_API_KEY")
             raise AIError(f"{key_name} не задан")
 
-        if self.provider == "yandex":
+        if self.provider in {"yandex", "gigachat"}:
+            auth_token = self._get_gigachat_access_token() if self.provider == "gigachat" else self.api_key
             headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+            if self.provider == "gigachat":
+                headers["Authorization"] = f"Bearer {auth_token}"
             payload = {
                 "model": self.model,
                 "messages": [
@@ -473,7 +487,7 @@ class AIGenerator:
                 resp = requests.post(self.api_url, headers=headers, json=payload, timeout=self.timeout)
                 if resp.status_code == 200:
                     data = resp.json()
-                    return self._extract_yandex_content(data) if self.provider == "yandex" else self._extract_content(data)
+                    return self._extract_yandex_content(data) if self.provider in {"yandex", "gigachat"} else self._extract_content(data)
                 if resp.status_code == 429:
                     retry_value = getattr(resp, "headers", {}).get("Retry-After")
                     server_wait = _parse_retry_after(retry_value)
@@ -550,6 +564,34 @@ class AIGenerator:
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise AIError(f"Неожиданный формат ответа Yandex AI Studio: {data}") from exc
 
+    def _get_gigachat_access_token(self) -> str:
+        """Exchange the GigaChat authorization key for a cached OAuth token."""
+        if self._gigachat_access_token and time.time() < self._gigachat_token_expires_at - 60:
+            return self._gigachat_access_token
+        try:
+            response = requests.post(
+                "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+                headers={
+                    "Authorization": f"Basic {self.api_key}",
+                    "RqUID": str(uuid.uuid4()),
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                },
+                data={"scope": self.gigachat_scope},
+                timeout=self.timeout,
+            )
+            response.raise_for_status()
+            data = response.json()
+            token = data["access_token"]
+            expires_at = float(data.get("expires_at", 0))
+            if expires_at > 10**12:
+                expires_at /= 1000
+            self._gigachat_access_token = token
+            self._gigachat_token_expires_at = expires_at or time.time() + 25 * 60
+            return token
+        except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
+            raise AIError(f"Не удалось получить токен GigaChat: {exc}") from exc
+
 
 def _parse_json_block(raw: str) -> dict:
     """Извлечь JSON-объект из ответа модели, включая ```json```-ограждения."""
@@ -583,7 +625,7 @@ def generate_holiday_post(
         AIError: При ошибке генерации.
     """
     provider = os.getenv("AI_PROVIDER", "gemini").strip().lower()
-    key_env = "YANDEX_API_KEY" if provider == "yandex" else "GEMINI_API_KEY"
+    key_env = {"yandex": "YANDEX_API_KEY", "gigachat": "GIGACHAT_AUTH_KEY"}.get(provider, "GEMINI_API_KEY")
     key = api_key or os.getenv(key_env, "")
     generator = AIGenerator(api_key=key, model=model)
     prompt = USER_PROMPT_TEMPLATE.format(
@@ -600,7 +642,7 @@ generate_alcohol_post = generate_holiday_post
 def _smoke_test() -> int:
     """Смоук-тест для GitHub Actions: проверить, что ключ работает."""
     provider = os.getenv("AI_PROVIDER", "gemini").strip().lower()
-    key_env = "YANDEX_API_KEY" if provider == "yandex" else "GEMINI_API_KEY"
+    key_env = {"yandex": "YANDEX_API_KEY", "gigachat": "GIGACHAT_AUTH_KEY"}.get(provider, "GEMINI_API_KEY")
     api_key = os.getenv(key_env, "")
     if not api_key:
         print(f"{key_env} не задан", file=sys.stderr)
@@ -610,7 +652,7 @@ def _smoke_test() -> int:
             holiday_title="День объятий",
             holiday_description="Повод напомнить о тепле, поддержке и добром отношении друг к другу.",
             api_key=api_key,
-            model=os.getenv("YANDEX_MODEL", "") or os.getenv(MODEL_ENV, DEFAULT_MODEL),
+            model=os.getenv("YANDEX_MODEL", "") or os.getenv("GIGACHAT_MODEL", "") or os.getenv(MODEL_ENV, DEFAULT_MODEL),
         )
         print("OK. Сгенерированный текст:\n", text)
         return 0
