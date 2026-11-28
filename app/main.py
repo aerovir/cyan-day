@@ -96,10 +96,27 @@ def _parse_nonnegative_int(value: str, name: str) -> int:
 def validate_runtime_config(environ: Mapping[str, str] | None = None) -> dict[str, object]:
     """Validate boundary configuration before starting a long-lived process."""
     values = os.environ if environ is None else environ
-    required = ("VK_TOKEN", "VK_GROUP_ID", "GEMINI_API_KEY")
+    ai_provider = values.get("AI_PROVIDER", "gemini").strip().lower()
+    if ai_provider not in {"gemini", "yandex"}:
+        raise ValueError("AI_PROVIDER must be either 'gemini' or 'yandex'")
+    required = ["VK_TOKEN", "VK_GROUP_ID"]
+    if ai_provider == "gemini":
+        required.append("GEMINI_API_KEY")
+    else:
+        required.extend(("YANDEX_API_KEY", "YANDEX_FOLDER_ID"))
     missing = [name for name in required if not values.get(name, "").strip()]
     if missing:
         raise ValueError("required environment variables are missing: " + ", ".join(missing))
+
+    ai_model = values.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    ai_base_url = ""
+    if ai_provider == "yandex":
+        folder_id = values["YANDEX_FOLDER_ID"].strip()
+        ai_model = values.get("YANDEX_MODEL", "").strip() or f"gpt://{folder_id}/yandexgpt/latest"
+        if not ai_model.startswith("gpt://") or "/" not in ai_model[6:]:
+            raise ValueError("YANDEX_MODEL must be a Yandex model URI such as gpt://<folder_id>/yandexgpt/latest")
+        ai_base_url = values.get("YANDEX_BASE_URL", "https://ai.api.cloud.yandex.net/v1").strip().rstrip("/")
+        validate_url(ai_base_url, allowed_hosts=("ai.api.cloud.yandex.net",), resolve=False)
 
     group_id = values["VK_GROUP_ID"].strip()
     if group_id.lower().startswith("club"):
@@ -162,6 +179,9 @@ def validate_runtime_config(environ: Mapping[str, str] | None = None) -> dict[st
         if not cloudflare_model or not re.fullmatch(r"@cf/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+", cloudflare_model):
             raise ValueError("CLOUDFLARE_IMAGE_MODEL must be a Workers AI model ID")
     return {
+        "ai_provider": ai_provider,
+        "ai_model": ai_model,
+        "ai_base_url": ai_base_url,
         "image_provider": image_provider,
         "image_base_url": image_base_url,
         "image_model": image_model,

@@ -51,16 +51,19 @@ VK API (публикация текста; изображения выключе
 3. Для генерации используется `GEMINI_MODEL` (по умолчанию `gemini-3.5-flash-lite`). Доступные модели и квоты зависят от проекта и могут меняться.
 4. Для Gemini Developer API нужны `GEMINI_API_KEY` и `GEMINI_MODEL`; имя/номер проекта отдельно в запросе не используются.
 
+#### Yandex AI Studio (альтернативный генератор)
+Создай сервисный аккаунт в Yandex Cloud с ролью `ai.languageModels.user` и API-ключ с областью `yc.ai.languageModels.execute`. Сохрани API-ключ и ID каталога в `YANDEX_API_KEY` и `YANDEX_FOLDER_ID`. Модель задаётся URI вида `gpt://<ID_каталога>/yandexgpt/latest`; по умолчанию он собирается из `YANDEX_FOLDER_ID`. Для выбора этого провайдера установи `AI_PROVIDER=yandex`.
+
 ### 2. Настроить `container.env`
 
 Скопируй пример и заполни локально:
 
 ```bash
 cp .env.example container.env
-# отредактируй: VK_TOKEN, VK_GROUP_ID, GEMINI_API_KEY
+# отредактируй: VK_TOKEN, VK_GROUP_ID и параметры выбранного AI-провайдера
 ```
 
-Укажи ключ только в `GEMINI_API_KEY=` и модель в `GEMINI_MODEL=`. `VK_TOKEN` и `VK_GROUP_ID` — отдельные настройки публикации VK.
+Для Gemini выбери `AI_PROVIDER=gemini` и заполни `GEMINI_API_KEY` и `GEMINI_MODEL`. Для Yandex AI Studio выбери `AI_PROVIDER=yandex` и заполни `YANDEX_API_KEY` и `YANDEX_FOLDER_ID`; при необходимости укажи модель в `YANDEX_MODEL`. `VK_TOKEN` и `VK_GROUP_ID` — отдельные настройки публикации VK.
 
 > **Важно:** `container.env` игнорируется Git; ключ не попадёт в репозиторий.
 
@@ -316,8 +319,13 @@ GitHub Actions не запускает бота и не публикует в VK
 |---|---|
 | `VK_TOKEN` | Токен сообщества VK |
 | `VK_GROUP_ID` | ID группы (положительное число) |
+| `AI_PROVIDER` | `gemini` или `yandex` (по умолчанию `gemini`) |
 | `GEMINI_API_KEY` | Ключ Gemini |
 | `GEMINI_MODEL` | Модель Gemini (по умолчанию `gemini-3.5-flash-lite`) |
+| `YANDEX_API_KEY` | API-ключ сервисного аккаунта Yandex Cloud для AI Studio |
+| `YANDEX_FOLDER_ID` | ID каталога Yandex Cloud; используется для URI модели по умолчанию |
+| `YANDEX_MODEL` | URI модели (по умолчанию `gpt://<YANDEX_FOLDER_ID>/yandexgpt/latest`) |
+| `YANDEX_BASE_URL` | API-адрес Yandex AI Studio (по умолчанию `https://ai.api.cloud.yandex.net/v1`) |
 | `CONTENT_MODE` | `legacy` — праздники из Calend.ru; `cards` — шесть редакционных слотов. Контейнерная конфигурация выбирает `legacy` |
 | `CONTENT_DB` | Путь к SQLite карточек (по умолчанию `state/content.sqlite3`) |
 | `SLOT_TIMES` | Шесть времён через запятую, строго `12:00,14:00,16:00,18:00,20:00,22:00` |

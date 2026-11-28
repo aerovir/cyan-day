@@ -1,4 +1,4 @@
-"""Генерация календарных постов и редакционного контента через Gemini API.
+"""Генерация календарных постов и редакционного контента через AI APIs.
 
 Праздничный режим создаёт короткий ироничный текст по данным календарного источника.
 """
@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
+YANDEX_BASE_URL = "https://ai.api.cloud.yandex.net/v1"
 PROVIDER_NAME = "Gemini"
 API_KEY_ENV = "GEMINI_API_KEY"
 MODEL_ENV = "GEMINI_MODEL"
@@ -63,7 +64,7 @@ class AIError(Exception):
 
 
 class AIRateLimitError(AIError):
-    """Gemini rejected the request because the rate limit was exceeded."""
+    """The selected provider rejected the request because of a rate limit."""
 
     def __init__(self, message: str, *, cooldown_seconds: float, retry_after: str | None = None) -> None:
         super().__init__(message)
@@ -200,7 +201,7 @@ _STATUS_LABELS = {
 
 
 class AIGenerator:
-    """Клиент Gemini для текстов и редакционного контента."""
+    """Client for Gemini and Yandex AI Studio text generation."""
 
     def generate_for_status(
         self,
@@ -241,17 +242,17 @@ class AIGenerator:
             parsed = self._parse_status_response(raw)
             problems = self._status_problems(parsed, label, known)
         if parsed is None:
-            raise AIError("Gemini returned invalid content JSON")
+            raise AIError(f"{self.provider_name} returned invalid content JSON")
         if problems:
-            raise AIError("Gemini content failed editorial validation: " + "; ".join(problems) + f" | raw: {raw[:300]}")
+            raise AIError(f"{self.provider_name} content failed editorial validation: " + "; ".join(problems) + f" | raw: {raw[:300]}")
         actual, body, used, unsupported, brief = parsed
         # Метаданные claims не попадают в пост — только в лог: модель может честно
         # помечать миф-claims как неподтверждённые или изредка придумать id.
         if unsupported:
-            logger.warning("Gemini пометил неподтверждёнными claims: %s", list(unsupported))
+            logger.warning("%s пометил неподтверждёнными claims: %s", self.provider_name, list(unsupported))
         unknown_used = [value for value in used if value not in known]
         if unknown_used:
-            logger.warning("Gemini указал неизвестные claims_used: %s", unknown_used)
+            logger.warning("%s указал неизвестные claims_used: %s", self.provider_name, unknown_used)
         return GeneratedContent(actual, body, used, unsupported, brief)
 
     @staticmethod
@@ -346,7 +347,7 @@ class AIGenerator:
             if not last_problems:
                 return _render_recipe(data)
             correction = "\n\nИсправь JSON и соблюди ограничения: " + "; ".join(last_problems) + ". Верни только JSON."
-        raise AIError("Gemini returned invalid recipe: " + "; ".join(last_problems))
+        raise AIError(f"{self.provider_name} returned invalid recipe: " + "; ".join(last_problems))
 
 
     def __init__(
@@ -362,12 +363,13 @@ class AIGenerator:
         rate_limit_cooldown: float = 300.0,
         rate_limit_cooldown_max: float = 3600.0,
         retry_sleep=None,
+        provider: str | None = None,
     ) -> None:
         """Инициализировать генератор.
 
         Args:
-            api_key: API-ключ Gemini (или пустая строка).
-            model: Имя модели Gemini.
+            api_key: API-ключ выбранного провайдера.
+            model: Имя модели Gemini или URI модели Yandex AI Studio.
             max_retries: Сколько раз повторить запрос при ошибках 429/5xx.
             timeout: Таймаут HTTP-запроса, секунд.
         """
@@ -375,11 +377,35 @@ class AIGenerator:
             raise ValueError("retry limits are invalid")
         if backoff_base <= 0 or backoff_max < backoff_base or rate_limit_cooldown <= 0 or rate_limit_cooldown_max < rate_limit_cooldown:
             raise ValueError("retry delays are invalid")
-        normalized_model = str(model).strip().removeprefix("models/")
-        if not normalized_model or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in normalized_model):
-            raise ValueError("GEMINI_MODEL must be a model ID")
-        self.api_key = api_key
-        self.model = normalized_model
+        self.provider = (provider or os.getenv("AI_PROVIDER", "gemini")).strip().lower()
+        if self.provider not in {"gemini", "yandex"}:
+            raise ValueError("AI_PROVIDER must be either 'gemini' or 'yandex'")
+        if self.provider == "yandex":
+            folder_id = os.getenv("YANDEX_FOLDER_ID", "").strip()
+            configured_model = os.getenv("YANDEX_MODEL", "").strip()
+            if configured_model:
+                normalized_model = configured_model
+            elif str(model).strip().startswith("gpt://"):
+                normalized_model = str(model).strip()
+            elif folder_id:
+                normalized_model = f"gpt://{folder_id}/yandexgpt/latest"
+            else:
+                normalized_model = ""
+            self.api_key = os.getenv("YANDEX_API_KEY", "").strip() or api_key
+            if not normalized_model.startswith("gpt://") or "/" not in normalized_model[6:]:
+                raise ValueError("YANDEX_MODEL must be a Yandex model URI such as gpt://<folder_id>/yandexgpt/latest")
+            self.model = normalized_model
+            base_url = os.getenv("YANDEX_BASE_URL", YANDEX_BASE_URL).strip().rstrip("/")
+            self.api_url = f"{base_url}/chat/completions"
+            self.provider_name = "Yandex AI Studio"
+        else:
+            normalized_model = str(model).strip().removeprefix("models/")
+            if not normalized_model or any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for char in normalized_model):
+                raise ValueError("GEMINI_MODEL must be a model ID")
+            self.api_key = api_key
+            self.model = normalized_model
+            self.api_url = API_URL.format(model=self.model)
+            self.provider_name = "Gemini"
         self.max_retries = max_retries
         self.timeout = timeout
         self.rate_limit_retries = rate_limit_retries
@@ -411,31 +437,43 @@ class AIGenerator:
         Raises:
             AIError: При ошибке API или отсутствии ключа.
         """
-        if not self.api_key:
-            raise AIError("GEMINI_API_KEY не задан")
-
-        headers = {
-            "x-goog-api-key": self.api_key,
-            "Content-Type": "application/json",
-        }
         if max_output_tokens < 1:
             raise ValueError("max_output_tokens must be positive")
-        payload = {
-            "systemInstruction": {"parts": [{"text": system_instruction or SYSTEM_PROMPT}]},
-            "contents": [{"parts": [{"text": user_prompt}]}],
-            "generationConfig": {"maxOutputTokens": max_output_tokens},
-        }
-        if response_format == "json_object":
-            payload["generationConfig"]["responseMimeType"] = "application/json"
+        if not self.api_key:
+            key_name = "YANDEX_API_KEY" if self.provider == "yandex" else "GEMINI_API_KEY"
+            raise AIError(f"{key_name} не задан")
+
+        if self.provider == "yandex":
+            headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+            payload = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": system_instruction or SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "max_tokens": max_output_tokens,
+            }
+            if response_format == "json_object":
+                payload["response_format"] = {"type": "json_object"}
+        else:
+            headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
+            payload = {
+                "systemInstruction": {"parts": [{"text": system_instruction or SYSTEM_PROMPT}]},
+                "contents": [{"parts": [{"text": user_prompt}]}],
+                "generationConfig": {"maxOutputTokens": max_output_tokens},
+            }
+            if response_format == "json_object":
+                payload["generationConfig"]["responseMimeType"] = "application/json"
 
         last_exc: Exception | None = None
         rate_limits = 0
         transient = 0
         for attempt in range(1, self.max_retries + 1):
             try:
-                resp = requests.post(API_URL.format(model=self.model), headers=headers, json=payload, timeout=self.timeout)
+                resp = requests.post(self.api_url, headers=headers, json=payload, timeout=self.timeout)
                 if resp.status_code == 200:
-                    return self._extract_content(resp.json())
+                    data = resp.json()
+                    return self._extract_yandex_content(data) if self.provider == "yandex" else self._extract_content(data)
                 if resp.status_code == 429:
                     retry_value = getattr(resp, "headers", {}).get("Retry-After")
                     server_wait = _parse_retry_after(retry_value)
@@ -446,17 +484,17 @@ class AIGenerator:
                     rate_limits += 1
                     if attempt >= self.max_retries or rate_limits > self.rate_limit_retries:
                         cooldown = min(max(self.rate_limit_cooldown, wait), self.rate_limit_cooldown_max)
-                        raise AIRateLimitError(f"Gemini API вернул 429: {resp.text[:200]}", cooldown_seconds=cooldown, retry_after=str(retry_value) if retry_value is not None else None)
-                    logger.warning("Gemini вернул 429, повторяю через %.1fs (%d/%d)", wait, attempt, self.max_retries)
+                        raise AIRateLimitError(f"{self.provider_name} вернул 429: {resp.text[:200]}", cooldown_seconds=cooldown, retry_after=str(retry_value) if retry_value is not None else None)
+                    logger.warning("%s вернул 429, повторяю через %.1fs (%d/%d)", self.provider_name, wait, attempt, self.max_retries)
                     self._sleep(wait)
                     continue
                 if resp.status_code in (500, 502, 503, 504) and attempt < self.max_retries and transient < self.transient_retries:
                     wait = min(self.backoff_base * (2 ** transient), self.backoff_max)
                     transient += 1
-                    logger.warning("Gemini вернул %s, повторяю через %.1fs (%d/%d)", resp.status_code, wait, attempt, self.max_retries)
+                    logger.warning("%s вернул %s, повторяю через %.1fs (%d/%d)", self.provider_name, resp.status_code, wait, attempt, self.max_retries)
                     self._sleep(wait)
                     continue
-                raise AIError(f"Gemini API вернул {resp.status_code}: {resp.text[:200]}")
+                raise AIError(f"{self.provider_name} вернул {resp.status_code}: {resp.text[:200]}")
             except AIRateLimitError:
                 raise
             except requests.RequestException as exc:
@@ -464,12 +502,12 @@ class AIGenerator:
                 if attempt < self.max_retries and transient < self.transient_retries:
                     wait = min(self.backoff_base * (2 ** transient), self.backoff_max)
                     transient += 1
-                    logger.warning("Сетевая ошибка Gemini: %s, повтор через %.1fs", exc, wait)
+                    logger.warning("Сетевая ошибка %s: %s, повтор через %.1fs", self.provider_name, exc, wait)
                     self._sleep(wait)
                     continue
-                raise AIError(f"Сетевая ошибка Gemini: {exc}") from exc
+                raise AIError(f"Сетевая ошибка {self.provider_name}: {exc}") from exc
 
-        raise AIError(f"Не удалось получить ответ от Gemini: {last_exc}")
+        raise AIError(f"Не удалось получить ответ от {self.provider_name}: {last_exc}")
 
     def generate_for_holiday(self, holiday) -> str:
         """Сгенерировать пост по объекту праздника.
@@ -498,6 +536,20 @@ class AIGenerator:
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise AIError(f"Неожиданный формат ответа Gemini: {data}") from exc
 
+    @staticmethod
+    def _extract_yandex_content(data: dict) -> str:
+        """Extract text from an OpenAI-compatible Yandex AI Studio response."""
+        try:
+            content = data["choices"][0]["message"]["content"]
+            if isinstance(content, list):
+                content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+            text = str(content or "").strip()
+            if not text:
+                raise ValueError("empty choice text")
+            return text
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise AIError(f"Неожиданный формат ответа Yandex AI Studio: {data}") from exc
+
 
 def _parse_json_block(raw: str) -> dict:
     """Извлечь JSON-объект из ответа модели, включая ```json```-ограждения."""
@@ -521,8 +573,8 @@ def generate_holiday_post(
     Args:
         holiday_title: Название праздника.
         holiday_description: Описание праздника (с calend.ru).
-        api_key: API-ключ Gemini. Если None — берётся из env GEMINI_API_KEY.
-        model: Модель Gemini.
+        api_key: API-ключ провайдера; настройки провайдера читаются из env.
+        model: Модель Gemini; для Yandex используется YANDEX_MODEL.
 
     Returns:
         Текст поста.
@@ -530,7 +582,9 @@ def generate_holiday_post(
     Raises:
         AIError: При ошибке генерации.
     """
-    key = api_key or os.getenv("GEMINI_API_KEY", "")
+    provider = os.getenv("AI_PROVIDER", "gemini").strip().lower()
+    key_env = "YANDEX_API_KEY" if provider == "yandex" else "GEMINI_API_KEY"
+    key = api_key or os.getenv(key_env, "")
     generator = AIGenerator(api_key=key, model=model)
     prompt = USER_PROMPT_TEMPLATE.format(
         title=holiday_title,
@@ -545,16 +599,18 @@ generate_alcohol_post = generate_holiday_post
 
 def _smoke_test() -> int:
     """Смоук-тест для GitHub Actions: проверить, что ключ работает."""
-    api_key = os.getenv("GEMINI_API_KEY", "")
+    provider = os.getenv("AI_PROVIDER", "gemini").strip().lower()
+    key_env = "YANDEX_API_KEY" if provider == "yandex" else "GEMINI_API_KEY"
+    api_key = os.getenv(key_env, "")
     if not api_key:
-        print("GEMINI_API_KEY не задан", file=sys.stderr)
+        print(f"{key_env} не задан", file=sys.stderr)
         return 1
     try:
         text = generate_holiday_post(
             holiday_title="День объятий",
             holiday_description="Повод напомнить о тепле, поддержке и добром отношении друг к другу.",
             api_key=api_key,
-            model=os.getenv(MODEL_ENV, DEFAULT_MODEL),
+            model=os.getenv("YANDEX_MODEL", "") or os.getenv(MODEL_ENV, DEFAULT_MODEL),
         )
         print("OK. Сгенерированный текст:\n", text)
         return 0
@@ -565,7 +621,7 @@ def _smoke_test() -> int:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--smoke", action="store_true", help="Смоук-тест Gemini")
+    parser.add_argument("--smoke", action="store_true", help="Смоук-тест выбранного AI-провайдера")
     args = parser.parse_args()
     if args.smoke:
         sys.exit(_smoke_test())
