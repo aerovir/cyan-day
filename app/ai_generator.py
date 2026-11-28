@@ -51,7 +51,7 @@ USER_PROMPT_TEMPLATE = (
 
 HOLIDAY_SYSTEM_PROMPT = (
     "Ты — автор календарного паблика во ВКонтакте. Пиши по-русски легко, коротко и доброжелательно-иронично. "
-    "Каждый ответ — готовый пост об указанном празднике в 1–2 коротких предложениях, не длиннее 240 символов; "
+    "Каждый ответ — готовый пост об указанном празднике в 1–2 коротких предложениях, не длиннее 225 символов; "
     "назови праздник. Не используй алкогольные отсылки, заголовки, списки и хештеги. "
     "Не шути над трагедиями, войнами, болезнями, религией и памятными датами — о них пиши нейтрально. "
     "Не выдумывай факты: опирайся только на название и описание; если описания мало, шути только над формулировкой названия."
@@ -59,6 +59,21 @@ HOLIDAY_SYSTEM_PROMPT = (
 
 # Общая генерация в этой версии ориентирована на календарные праздники.
 SYSTEM_PROMPT = HOLIDAY_SYSTEM_PROMPT
+
+HOLIDAY_HASHTAG = "#праздники"
+MAX_HOLIDAY_POST_LENGTH = 240
+
+
+def _add_holiday_hashtag(text: str) -> str:
+    """Append the required holiday tag once, keeping the whole post compact."""
+    body = text.strip()
+    if HOLIDAY_HASHTAG.casefold() in body.casefold():
+        return body
+    max_body_length = MAX_HOLIDAY_POST_LENGTH - len(HOLIDAY_HASHTAG) - 1
+    if len(body) > max_body_length:
+        shortened = body[: max_body_length - 1].rsplit(" ", 1)[0].rstrip(" ,;:—-")
+        body = f"{shortened}…" if shortened else body[: max_body_length - 1] + "…"
+    return f"{body} {HOLIDAY_HASHTAG}" if body else HOLIDAY_HASHTAG
 
 
 class AIError(Exception):
@@ -536,7 +551,9 @@ class AIGenerator:
             title=holiday.title,
             description=holiday.description[:1500],
         )
-        return self.generate(prompt, system_instruction=HOLIDAY_SYSTEM_PROMPT, max_output_tokens=160)
+        return _add_holiday_hashtag(
+            self.generate(prompt, system_instruction=HOLIDAY_SYSTEM_PROMPT, max_output_tokens=160)
+        )
 
     @staticmethod
     def _extract_content(data: dict) -> str:
@@ -632,7 +649,9 @@ def generate_holiday_post(
         title=holiday_title,
         description=holiday_description[:1500],
     )
-    return generator.generate(prompt, system_instruction=HOLIDAY_SYSTEM_PROMPT, max_output_tokens=160)
+    return _add_holiday_hashtag(
+        generator.generate(prompt, system_instruction=HOLIDAY_SYSTEM_PROMPT, max_output_tokens=160)
+    )
 
 
 # Backwards-compatible name retained for existing callers.
